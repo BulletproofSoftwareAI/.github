@@ -22,7 +22,9 @@ jobs:
     # that before any job starts, so the caller grants what a real release needs. On a dry run
     # the job that holds these scopes pushes, signs and uploads nothing.
     permissions:
-      contents: read
+      contents: write
+      packages: write
+      id-token: write
     uses: ./.github/workflows/tool-release.yml
     with:
       image: tool-release-dry-run
