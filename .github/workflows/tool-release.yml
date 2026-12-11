@@ -6,7 +6,7 @@ name: tool-release
 #   2. builds linux/amd64 locally and scans it with trivy (a fixable HIGH or CRITICAL fails);
 #   3. builds and pushes every requested platform to ghcr.io/<owner>/<image>:<version>;
 #   4. signs the pushed digest with cosign, keyless (GitHub OIDC; no key to keep), and attests an
-#      SPDX SBOM made by syft;
+#      SPDX SBOM made by syft, retrying each cosign call on the same digest when Sigstore fails;
 #   5. attaches the SBOM, the digest file, the checksum file and the listed release assets to the
 #      GitHub release. The digest and checksum files are image-digest.txt and SHA256SUMS, or
 #      <image>.image-digest.txt and <image>.SHA256SUMS with per_image_assets: true, so a
@@ -288,23 +288,63 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      # Every cosign call here talks to the public Sigstore services (Fulcio for the certificate,
+      # Rekor for the transparency log, the TUF mirror for the trusted root), which now and then
+      # answer HTTP 500 for a moment. Each call is retried on its own, after 30, 60 and then 120
+      # seconds (four attempts), always on the same pushed digest: nothing is rebuilt or pushed
+      # again, so a retry cannot move the release to another image. A call that fails all four
+      # times fails the step with an error naming the call and the digest.
+      # tests/tool-release/test-retry.sh extracts with_retry from this file and tests it.
       - name: Sign the digest and attest the SBOM (keyless)
         if: ${{ !inputs.dry_run }}
         env:
           REF: ${{ steps.prep.outputs.image }}@${{ steps.push.outputs.digest }}
           SBOM: ${{ steps.prep.outputs.sbom }}
+          RETRY_DELAYS: "30 60 120"
         run: |
           set -euo pipefail
-          cosign sign --yes "$REF"
-          cosign attest --yes --type spdxjson --predicate "$SBOM" "$REF"
-          cosign verify "$REF" \
+          # BEGIN with_retry
+          # with_retry <label> <command> [args...]: run the command; after a failure wait the next
+          # of the RETRY_DELAYS seconds and run it again with the same arguments. Gives up, with an
+          # ::error:: line and the command's own exit status, after 1 + (number of delays) attempts.
+          with_retry() {
+            local label="$1" delays=() d n=1 attempts status
+            shift
+            read -r -a delays <<< "${RETRY_DELAYS:-}"
+            for d in "${delays[@]}"; do
+              [[ "$d" =~ ^[0-9]+$ ]] || { echo "::error::RETRY_DELAYS '${RETRY_DELAYS:-}' is not a list of whole seconds"; return 2; }
+            done
+            attempts=$(( ${#delays[@]} + 1 ))
+            while :; do
+              if "$@"; then
+                [ "$n" -eq 1 ] || echo "$label succeeded on attempt $n of $attempts"
+                return 0
+              else
+                status=$?
+              fi
+              if [ "$n" -ge "$attempts" ]; then
+                echo "::error::$label failed on all $attempts attempts (last exit status $status) for ${REF:-the pushed digest}; read the last attempt's output above: an HTTP 5xx from Fulcio or Rekor means Sigstore is still failing (https://status.sigstore.dev), anything else is not transient"
+                return "$status"
+              fi
+              d="${delays[n - 1]}"
+              echo "::warning::$label failed (exit status $status) on attempt $n of $attempts; retrying the same digest in ${d}s"
+              sleep "$d"
+              n=$(( n + 1 ))
+            done
+          }
+          # END with_retry
+          quiet() { "$@" > /dev/null; }
+
+          with_retry "cosign sign" cosign sign --yes "$REF"
+          with_retry "cosign attest" cosign attest --yes --type spdxjson --predicate "$SBOM" "$REF"
+          with_retry "cosign verify" quiet cosign verify "$REF" \
             --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
             --certificate-oidc-issuer "$OIDC_ISSUER" \
-            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" > /dev/null
-          cosign verify-attestation "$REF" --type spdxjson \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY"
+          with_retry "cosign verify-attestation" quiet cosign verify-attestation "$REF" --type spdxjson \
             --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
             --certificate-oidc-issuer "$OIDC_ISSUER" \
-            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" > /dev/null
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY"
           echo "signed and verified $REF"
 
       - name: Checksums

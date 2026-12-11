@@ -1,7 +1,7 @@
 name: ci
 # Lints every workflow in this repository with actionlint (which also runs shellcheck over the
 # run: scripts), checks that every third-party action is pinned to a full commit SHA, and tests
-# the release-tag pattern of tool-release.yml.
+# the release-tag pattern and the cosign retry wrapper of tool-release.yml.
 on:
   pull_request:
   push:
@@ -59,3 +59,14 @@ jobs:
 
       - name: SemVer and PEP 440 tags are accepted, bad tags are refused
         run: bash tests/tool-release/test-tag-pattern.sh .github/workflows/tool-release.yml
+
+  retry:
+    name: Cosign retry wrapper (tool-release.yml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Retries on the same digest, gives up clearly after four attempts
+        run: bash tests/tool-release/test-retry.sh .github/workflows/tool-release.yml

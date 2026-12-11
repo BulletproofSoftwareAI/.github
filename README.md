@@ -17,7 +17,11 @@ that each tool builds, scans and signs its own image when it releases. For a rel
 3. builds every requested platform and pushes `ghcr.io/<owner>/<image>:<version>`, where
    `<version>` is the release tag without its leading `v`;
 4. signs the pushed digest with cosign, keyless (GitHub OIDC, so there is no key to keep), and
-   attests an SPDX SBOM made by syft;
+   attests an SPDX SBOM made by syft. The public Sigstore services (Fulcio, Rekor) sometimes
+   answer HTTP 500 for a moment, so each cosign call (sign, attest, verify, verify-attestation)
+   is retried after 30, 60 and 120 seconds, four attempts in all, on the same pushed digest:
+   nothing is rebuilt, so a retry cannot move the release to another image. A call that fails
+   all four times fails the release with an error naming the call and the digest;
 5. attaches the SBOM (`<image>-<version>.spdx.json`), the digest file, the checksum file and the
    listed release assets to the GitHub release. The digest and checksum files are
    `image-digest.txt` and `SHA256SUMS`, or `<image>.image-digest.txt` and `<image>.SHA256SUMS`
@@ -171,7 +175,12 @@ directory holding the downloaded files.
 - `ci` lints every workflow with actionlint 1.7.12 (checksum verified; it also runs shellcheck
   over the `run:` scripts), checks that every action is pinned to a commit SHA, and runs
   `tests/tool-release/test-tag-pattern.sh`, which checks the workflow's own tag pattern against
-  SemVer and PEP 440 tags it must accept and malformed tags it must refuse.
+  SemVer and PEP 440 tags it must accept and malformed tags it must refuse, and
+  `tests/tool-release/test-retry.sh`, which extracts the signing step's `with_retry` function
+  from the workflow and checks it with a fake cosign and a recording `sleep`: success on the
+  first attempt, success after transient failures, four attempts and a clear error when every
+  attempt fails, the same arguments on every attempt, and that every cosign call of the step
+  goes through it.
 - `tool-release-dry-run` calls `tool-release.yml` the way a tool repository does, with
   `dry_run: true`, on the fixture in `tests/tool-release/`, then checks the workflow's outputs.
   A second call builds the `wanted` stage of `Dockerfile.multistage` with `target` (its last
