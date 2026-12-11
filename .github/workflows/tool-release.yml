@@ -1,7 +1,8 @@
 name: tool-release
 # Reusable release workflow for every Bulletproof tool repository. A tool calls it from its own
 # release workflow (README.md, "Reusable workflow: tool-release", has a caller example) and it:
-#   1. scans the git history for secrets with gitleaks;
+#   1. scans the history of the released ref (every commit reachable from it) for secrets with
+#      gitleaks;
 #   2. builds linux/amd64 locally and scans it with trivy (a fixable HIGH or CRITICAL fails);
 #   3. builds and pushes every requested platform to ghcr.io/<owner>/<image>:<version>;
 #   4. signs the pushed digest with cosign, keyless (GitHub OIDC; no key to keep), and attests an
@@ -119,8 +120,11 @@ jobs:
           "$RUNNER_TEMP/gitleaks" version
 
       # Reads .gitleaks.toml and .gitleaksignore from the repository root when present.
-      - name: Scan the git history
-        run: '"$RUNNER_TEMP/gitleaks" git --no-banner --redact --verbose --exit-code 1 .'
+      # --log-opts=HEAD limits the scan to the commits reachable from the checked-out ref. Without
+      # it gitleaks runs git log --all, and fetch-depth: 0 fetches every branch, so a commit on an
+      # unrelated open branch could fail (or pass) a release that does not contain it.
+      - name: Scan the history of the released ref
+        run: '"$RUNNER_TEMP/gitleaks" git --no-banner --redact --verbose --exit-code 1 --log-opts=HEAD .'
 
   release:
     name: Build, scan, push, sign
