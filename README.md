@@ -11,7 +11,7 @@ that each tool builds, scans and signs its own image when it releases. For a rel
 
 1. scans the history of the released ref (every commit reachable from the tag; on a pull
    request, from the merge commit) for secrets with gitleaks 8.30.1. Other branches are not
-   scanned, so an open branch cannot fail or pass a release it is not part of;
+   scanned, so an open branch cannot fail a release it is not part of;
 2. builds `linux/amd64` locally and scans it with trivy; a fixable HIGH or CRITICAL
    vulnerability fails the release before anything is pushed;
 3. builds every requested platform and pushes `ghcr.io/<owner>/<image>:<version>`, where
