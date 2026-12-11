@@ -124,6 +124,14 @@ else
 fi
 bare=$(grep -E '^[[:space:]]*(quiet[[:space:]]+)?cosign[[:space:]]+(sign|attest|verify|verify-attestation)([[:space:]]|$)' <<< "$step" || true)
 wrapped=$(grep -cE '^[[:space:]]*with_retry "cosign (sign|attest|verify|verify-attestation)" (quiet )?cosign (sign|attest|verify|verify-attestation) ' <<< "$step" || true)
+# A call site must not swallow the wrapper's failure (with_retry ... || true, ... || :).
+swallowed=$(grep -nE '^[[:space:]]*with_retry .*(\|\||;[[:space:]]*true|&[[:space:]]*$)' <<< "$step" || true)
+cont=$(awk '/^[[:space:]]*with_retry / { on = 1 } on { print } on && !/\\$/ { on = 0 }' <<< "$step" | grep -E '\|\||(^|[[:space:]])true([[:space:]]|$)' || true)
+if [ -z "$swallowed" ] && [ -z "$cont" ]; then
+  pass "no with_retry call site swallows a failure (no || after it)"
+else
+  fail "a with_retry call site swallows a failure: ${swallowed:-$cont}"
+fi
 if [ -z "$bare" ] && [ "$wrapped" = 4 ]; then
   pass "all 4 cosign calls (sign, attest, verify, verify-attestation) go through with_retry"
 else

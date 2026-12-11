@@ -323,7 +323,7 @@ jobs:
                 status=$?
               fi
               if [ "$n" -ge "$attempts" ]; then
-                echo "::error::$label failed on all $attempts attempts (last exit status $status) for $REF; the Sigstore services (Fulcio, Rekor) may be down, see https://status.sigstore.dev"
+                echo "::error::$label failed on all $attempts attempts (last exit status $status) for ${REF:-the pushed digest}; read the last attempt's output above: an HTTP 5xx from Fulcio or Rekor means Sigstore is still failing (https://status.sigstore.dev), anything else is not transient"
                 return "$status"
               fi
               d="${delays[n - 1]}"
