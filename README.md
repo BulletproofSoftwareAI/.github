@@ -20,7 +20,7 @@ that each tool builds, scans and signs its own image when it releases. For a rel
    listed release assets to the GitHub release.
 
 Every action is pinned to a full commit SHA of a release at least 14 days old, and so are the
-trivy, cosign and gitleaks versions. The `ci` workflow in this repository fails if any `uses:`
+trivy (v0.76.2), cosign (v3.1.5), syft (v1.57.2) and gitleaks (8.30.1) versions. The `ci` workflow in this repository fails if any `uses:`
 line is not pinned to a commit SHA.
 
 ### Inputs

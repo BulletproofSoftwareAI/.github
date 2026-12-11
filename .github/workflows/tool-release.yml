@@ -10,8 +10,8 @@ name: tool-release
 #      GitHub release.
 # With dry_run: true it runs 1 and 2, builds every platform without pushing, makes the SBOM of
 # the local image and the checksums, and skips the registry login, push, signature and upload.
-# Every action is pinned by commit to a release at least 14 days old; so are the trivy, cosign
-# and gitleaks versions.
+# Every action is pinned by commit to a release at least 14 days old; so are the trivy, cosign,
+# syft and gitleaks versions.
 on:
   workflow_call:
     inputs:
@@ -71,6 +71,7 @@ env:
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
   TRIVY_VERSION: v0.76.2
   COSIGN_VERSION: v3.1.5
+  SYFT_VERSION: v1.57.2
 
 jobs:
   secrets:
@@ -234,6 +235,7 @@ jobs:
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ inputs.dry_run && format('tool-release-scan:{0}', steps.prep.outputs.version) || format('{0}@{1}', steps.prep.outputs.image, steps.push.outputs.digest) }}
+          syft-version: ${{ env.SYFT_VERSION }}
           format: spdx-json
           output-file: ${{ steps.prep.outputs.sbom }}
           upload-artifact: false
