@@ -1,0 +1,9 @@
+# Fixture for the tool-release dry run's target test (.github/workflows/tool-release-dry-run.yml):
+# the caller builds the "wanted" stage with target: wanted. The last stage copies a file that
+# does not exist, so a build that ignored the target input, and built the last stage, would fail.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS wanted
+COPY hello.txt /hello.txt
+USER nonroot
+
+FROM wanted AS unwanted
+COPY this-file-does-not-exist /nowhere

@@ -16,8 +16,10 @@ that each tool builds, scans and signs its own image when it releases. For a rel
    `<version>` is the release tag without its leading `v`;
 4. signs the pushed digest with cosign, keyless (GitHub OIDC, so there is no key to keep), and
    attests an SPDX SBOM made by syft;
-5. attaches the SBOM (`<image>-<version>.spdx.json`), `image-digest.txt`, `SHA256SUMS` and the
-   listed release assets to the GitHub release.
+5. attaches the SBOM (`<image>-<version>.spdx.json`), the digest file, the checksum file and the
+   listed release assets to the GitHub release. The digest and checksum files are
+   `image-digest.txt` and `SHA256SUMS`, or `<image>.image-digest.txt` and `<image>.SHA256SUMS`
+   with `per_image_assets: true` (see "More than one image" below).
 
 Every action is pinned to a full commit SHA of a release at least 14 days old, and so are the
 trivy (v0.76.2), cosign (v3.1.5), syft (v1.57.2) and gitleaks (8.30.1) versions. The `ci` workflow in this repository fails if any `uses:`
@@ -30,9 +32,11 @@ line is not pinned to a commit SHA.
 | `image` | yes | | Image name under `ghcr.io/<owner>/`, lowercase, e.g. `bulletproof-agentdr`. |
 | `dockerfile` | no | `Dockerfile` | Dockerfile path, relative to the repository root. |
 | `context` | no | `.` | Build context directory, relative to the repository root. |
+| `target` | no | empty | Dockerfile stage to build (`docker build --target`). Empty builds the last stage. The scan, the SBOM and the pushed image all come from this stage. |
 | `platforms` | no | `linux/amd64,linux/arm64` | Comma-separated platforms to build and push. Must include `linux/amd64`, the platform the scan covers. |
 | `release_assets` | no | empty | Extra files to attach to the release: repository-relative paths separated by spaces or new lines. Paths are literal (no globs), and each file name must be unique. |
-| `tag` | no | tag of the triggering release | Release tag, `vX.Y.Z` or `vX.Y.Z-suffix`. Pass it when the caller runs on `workflow_dispatch`. |
+| `per_image_assets` | no | `false` | Name the digest and checksum files after the image: `<image>.image-digest.txt` and `<image>.SHA256SUMS`. Set it on every call when one release carries more than one image. |
+| `tag` | no | tag of the triggering release | Release tag: SemVer `vX.Y.Z` or `vX.Y.Z-<pre>` (dot-separated identifiers, e.g. `v1.0.0-rc.1`), or a PEP 440 pre-release `vX.Y.Z` with an optional `aN`, `bN` or `rcN` and an optional `.devN` (e.g. `v0.1.0.dev15`, `v1.2.0rc1`). The image tag is the release tag without its `v`. Pass it when the caller runs on `workflow_dispatch`. |
 | `dry_run` | no | `false` | Run the secrets scan, the input checks, the amd64 build and scan, the multi-platform build, the SBOM and the checksums, and skip the registry login, push, signature and release upload. |
 
 The workflow checks every input before it builds and stops with an error naming the bad one.
@@ -44,6 +48,8 @@ The workflow checks every input before it builds and stops with an error naming 
 | `image` | `ghcr.io/<owner>/<image>` |
 | `version` | The image tag (release tag without `v`). |
 | `digest` | Digest of the pushed multi-platform image; empty on a dry run. |
+| `digest_file` | Name of the release asset holding `<image>@<digest>`: `image-digest.txt`, or `<image>.image-digest.txt` with `per_image_assets`. |
+| `checksums_file` | Name of the release asset holding the SHA-256 checksums: `SHA256SUMS`, or `<image>.SHA256SUMS` with `per_image_assets`. |
 
 ### Caller example
 
@@ -91,6 +97,37 @@ The three permissions are required even for a dry run: GitHub refuses to start a
 workflow whose jobs ask for more than the caller grants, and it checks this before any job runs.
 On a dry run the job that holds them pushes, signs and uploads nothing.
 
+### More than one image
+
+A repository that ships several images calls the workflow once per image, in separate jobs, and
+sets `per_image_assets: true` on every call. Each call then writes its own
+`<image>.image-digest.txt` and `<image>.SHA256SUMS`, so the calls cannot overwrite each other's
+records in the shared release; each image's SBOM is already named after the image. Use `target`
+when two images come from stages of the same Dockerfile:
+
+```yaml
+jobs:
+  api:
+    permissions: { contents: write, packages: write, id-token: write }
+    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@<40-hex-sha> # main
+    with:
+      image: bulletproof-example-api
+      target: api
+      per_image_assets: true
+      tag: ${{ github.event.release.tag_name || inputs.tag }}
+  migrations:
+    permissions: { contents: write, packages: write, id-token: write }
+    uses: BulletproofSoftwareAI/.github/.github/workflows/tool-release.yml@<40-hex-sha> # main
+    with:
+      image: bulletproof-example-migrations
+      target: migrations
+      per_image_assets: true
+      tag: ${{ github.event.release.tag_name || inputs.tag }}
+```
+
+A single-image repository leaves `per_image_assets` off and keeps `image-digest.txt` and
+`SHA256SUMS`.
+
 A tool that must check something of its own first (for example that the tag equals the version
 in its source) does that in an earlier job and adds `needs:` to the `release` job.
 
@@ -124,12 +161,18 @@ cosign verify-attestation ghcr.io/bulletproofsoftwareai/<image>:<version> --type
 
 To accept only images built when a release was published (not by a manual re-run), add
 `--certificate-github-workflow-trigger release`. The release assets check with
-`sha256sum -c SHA256SUMS` in a directory holding the downloaded files.
+`sha256sum -c SHA256SUMS` (or `sha256sum -c <image>.SHA256SUMS` for a multi-image release) in a
+directory holding the downloaded files.
 
 ### Tests in this repository
 
 - `ci` lints every workflow with actionlint 1.7.12 (checksum verified; it also runs shellcheck
-  over the `run:` scripts) and checks that every action is pinned to a commit SHA.
+  over the `run:` scripts), checks that every action is pinned to a commit SHA, and runs
+  `tests/tool-release/test-tag-pattern.sh`, which checks the workflow's own tag pattern against
+  SemVer and PEP 440 tags it must accept and malformed tags it must refuse.
 - `tool-release-dry-run` calls `tool-release.yml` the way a tool repository does, with
   `dry_run: true`, on the fixture in `tests/tool-release/`, then checks the workflow's outputs.
+  A second call builds the `wanted` stage of `Dockerfile.multistage` with `target` (its last
+  stage cannot build) and `per_image_assets: true`, and the check confirms its record files are
+  named after the image and differ from the first call's.
   It runs on every pull request, on pushes to `main` and on demand.

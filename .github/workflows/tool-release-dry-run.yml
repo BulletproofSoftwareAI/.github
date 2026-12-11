@@ -2,7 +2,9 @@ name: tool-release-dry-run
 # Caller-shape test for the reusable tool-release workflow: calls it the way a tool repository
 # does, with dry_run: true, so the gitleaks scan, the input checks, the amd64 build and trivy
 # scan, the multi-platform build, the SBOM and the checksums all run, and nothing is pushed,
-# signed or uploaded.
+# signed or uploaded. The second call is the shape of a repository with more than one image:
+# per_image_assets names the digest and checksum files after the image, and target builds a
+# named stage of a multi-stage Dockerfile whose last stage cannot build.
 on:
   pull_request:
   push:
@@ -36,9 +38,27 @@ jobs:
         tests/tool-release/hello.txt
       dry_run: true
 
+  dry-run-per-image:
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/tool-release.yml
+    with:
+      image: tool-release-dry-run-target
+      dockerfile: tests/tool-release/Dockerfile.multistage
+      context: tests/tool-release
+      target: wanted
+      platforms: linux/amd64,linux/arm64
+      per_image_assets: true
+      release_assets: |
+        tests/tool-release/install.sh
+        tests/tool-release/hello.txt
+      dry_run: true
+
   outputs:
     name: Check the outputs
-    needs: dry-run
+    needs: [dry-run, dry-run-per-image]
     runs-on: ubuntu-latest
     steps:
       - name: Image, version and digest
@@ -46,10 +66,37 @@ jobs:
           IMAGE: ${{ needs.dry-run.outputs.image }}
           VERSION: ${{ needs.dry-run.outputs.version }}
           DIGEST: ${{ needs.dry-run.outputs.digest }}
+          DIGEST_FILE: ${{ needs.dry-run.outputs.digest_file }}
+          CHECKSUMS_FILE: ${{ needs.dry-run.outputs.checksums_file }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           test "$IMAGE" = "ghcr.io/${OWNER,,}/tool-release-dry-run"
           test "$VERSION" = "0.0.0-dry-run"
           test -z "$DIGEST"
-          echo "outputs OK: $IMAGE $VERSION"
+          # The default layout is unchanged for the repositories that already call the workflow.
+          test "$DIGEST_FILE" = "image-digest.txt"
+          test "$CHECKSUMS_FILE" = "SHA256SUMS"
+          echo "outputs OK: $IMAGE $VERSION $DIGEST_FILE $CHECKSUMS_FILE"
+
+      - name: Per-image records and target build
+        env:
+          IMAGE: ${{ needs.dry-run-per-image.outputs.image }}
+          VERSION: ${{ needs.dry-run-per-image.outputs.version }}
+          DIGEST: ${{ needs.dry-run-per-image.outputs.digest }}
+          DIGEST_FILE: ${{ needs.dry-run-per-image.outputs.digest_file }}
+          CHECKSUMS_FILE: ${{ needs.dry-run-per-image.outputs.checksums_file }}
+          FIRST_DIGEST_FILE: ${{ needs.dry-run.outputs.digest_file }}
+          FIRST_CHECKSUMS_FILE: ${{ needs.dry-run.outputs.checksums_file }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$IMAGE" = "ghcr.io/${OWNER,,}/tool-release-dry-run-target"
+          test "$VERSION" = "0.0.0-dry-run"
+          test -z "$DIGEST"
+          test "$DIGEST_FILE" = "tool-release-dry-run-target.image-digest.txt"
+          test "$CHECKSUMS_FILE" = "tool-release-dry-run-target.SHA256SUMS"
+          # Two calls into one release must not write the same record files.
+          test "$DIGEST_FILE" != "$FIRST_DIGEST_FILE"
+          test "$CHECKSUMS_FILE" != "$FIRST_CHECKSUMS_FILE"
+          echo "per-image outputs OK: $IMAGE $VERSION $DIGEST_FILE $CHECKSUMS_FILE"
