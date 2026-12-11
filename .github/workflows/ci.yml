@@ -1,6 +1,7 @@
 name: ci
 # Lints every workflow in this repository with actionlint (which also runs shellcheck over the
-# run: scripts) and checks that every third-party action is pinned to a full commit SHA.
+# run: scripts), checks that every third-party action is pinned to a full commit SHA, and tests
+# the release-tag pattern of tool-release.yml.
 on:
   pull_request:
   push:
@@ -47,3 +48,14 @@ jobs:
             exit 1
           fi
           echo "every action is pinned to a commit SHA"
+
+  tag-pattern:
+    name: Release tag pattern (tool-release.yml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: SemVer and PEP 440 tags are accepted, bad tags are refused
+        run: bash tests/tool-release/test-tag-pattern.sh .github/workflows/tool-release.yml
