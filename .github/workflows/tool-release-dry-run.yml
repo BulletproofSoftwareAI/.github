@@ -1,0 +1,55 @@
+name: tool-release-dry-run
+# Caller-shape test for the reusable tool-release workflow: calls it the way a tool repository
+# does, with dry_run: true, so the gitleaks scan, the input checks, the amd64 build and trivy
+# scan, the multi-platform build, the SBOM and the checksums all run, and nothing is pushed,
+# signed or uploaded.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tool-release-dry-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dry-run:
+    # A called workflow's jobs may not ask for more than its caller grants, and GitHub checks
+    # that before any job starts, so the caller grants what a real release needs. On a dry run
+    # the job that holds these scopes pushes, signs and uploads nothing.
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/tool-release.yml
+    with:
+      image: tool-release-dry-run
+      dockerfile: tests/tool-release/Dockerfile
+      context: tests/tool-release
+      platforms: linux/amd64,linux/arm64
+      release_assets: |
+        tests/tool-release/install.sh
+        tests/tool-release/hello.txt
+      dry_run: true
+
+  outputs:
+    name: Check the outputs
+    needs: dry-run
+    runs-on: ubuntu-latest
+    steps:
+      - name: Image, version and digest
+        env:
+          IMAGE: ${{ needs.dry-run.outputs.image }}
+          VERSION: ${{ needs.dry-run.outputs.version }}
+          DIGEST: ${{ needs.dry-run.outputs.digest }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$IMAGE" = "ghcr.io/${OWNER,,}/tool-release-dry-run"
+          test "$VERSION" = "0.0.0-dry-run"
+          test -z "$DIGEST"
+          echo "outputs OK: $IMAGE $VERSION"

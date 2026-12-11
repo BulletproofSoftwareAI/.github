@@ -1,0 +1,303 @@
+name: tool-release
+# Reusable release workflow for every Bulletproof tool repository. A tool calls it from its own
+# release workflow (README.md, "Reusable workflow: tool-release", has a caller example) and it:
+#   1. scans the git history for secrets with gitleaks;
+#   2. builds linux/amd64 locally and scans it with trivy (a fixable HIGH or CRITICAL fails);
+#   3. builds and pushes every requested platform to ghcr.io/<owner>/<image>:<version>;
+#   4. signs the pushed digest with cosign, keyless (GitHub OIDC; no key to keep), and attests an
+#      SPDX SBOM made by syft;
+#   5. attaches the SBOM, image-digest.txt, SHA256SUMS and the listed release assets to the
+#      GitHub release.
+# With dry_run: true it runs 1 and 2, builds every platform without pushing, makes the SBOM of
+# the local image and the checksums, and skips the registry login, push, signature and upload.
+# Every action is pinned by commit to a release at least 14 days old; so are the trivy, cosign,
+# syft and gitleaks versions.
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: "Image name under ghcr.io/<owner>/, e.g. bulletproof-agentdr"
+        required: true
+        type: string
+      dockerfile:
+        description: "Dockerfile path, relative to the repository root"
+        required: false
+        type: string
+        default: Dockerfile
+      context:
+        description: "Build context directory, relative to the repository root"
+        required: false
+        type: string
+        default: "."
+      platforms:
+        description: "Comma-separated platforms to build and push; must include linux/amd64"
+        required: false
+        type: string
+        default: linux/amd64,linux/arm64
+      release_assets:
+        description: "Extra files to attach to the release: repository-relative paths, separated by spaces or new lines"
+        required: false
+        type: string
+        default: ""
+      tag:
+        description: "Release tag (vX.Y.Z). Defaults to the tag of the release that triggered the caller"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Build, scan and check only: no registry login, push, signature or release upload"
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      image:
+        description: "Pushed image name, e.g. ghcr.io/bulletproofsoftwareai/bulletproof-agentdr"
+        value: ${{ jobs.release.outputs.image }}
+      version:
+        description: "Image tag, the release tag without its leading v"
+        value: ${{ jobs.release.outputs.version }}
+      digest:
+        description: "Digest of the pushed multi-platform image (empty on a dry run)"
+        value: ${{ jobs.release.outputs.digest }}
+
+permissions:
+  contents: read
+
+env:
+  # Identity the keyless signature carries: this workflow file, whatever ref the caller used.
+  SIGNER_IDENTITY_REGEXP: '^https://github\.com/BulletproofSoftwareAI/\.github/\.github/workflows/tool-release\.yml@'
+  OIDC_ISSUER: https://token.actions.githubusercontent.com
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  TRIVY_VERSION: v0.76.2
+  COSIGN_VERSION: v3.1.5
+  SYFT_VERSION: v1.57.2
+
+jobs:
+  secrets:
+    name: Secrets scan (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || '' }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (pinned, checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" version
+
+      # Reads .gitleaks.toml and .gitleaksignore from the repository root when present.
+      - name: Scan the git history
+        run: '"$RUNNER_TEMP/gitleaks" git --no-banner --redact --verbose --exit-code 1 .'
+
+  release:
+    name: Build, scan, push, sign
+    needs: secrets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # attach assets to the release
+      packages: write   # push to GHCR
+      id-token: write   # keyless cosign signature
+    outputs:
+      image: ${{ steps.prep.outputs.image }}
+      version: ${{ steps.prep.outputs.version }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || '' }}
+          persist-credentials: false
+
+      - name: Check the inputs
+        id: prep
+        env:
+          IMAGE_NAME: ${{ inputs.image }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+          PLATFORMS: ${{ inputs.platforms }}
+          ASSETS: ${{ inputs.release_assets }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name || '' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          # A repository-relative path: no absolute path, no "..", no option-looking name.
+          relpath() {
+            case "$1" in
+              /* | -* | .. | ../* | */.. | */../*) return 1 ;;
+            esac
+            [[ "$1" =~ ^[A-Za-z0-9._/-]+$ ]]
+          }
+
+          [[ "$IMAGE_NAME" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] \
+            || fail "image '$IMAGE_NAME' is not a lowercase image name"
+          relpath "$DOCKERFILE" && [ -f "$DOCKERFILE" ] || fail "dockerfile '$DOCKERFILE' is not a file in the repository"
+          relpath "$CONTEXT" && [ -d "$CONTEXT" ] || fail "context '$CONTEXT' is not a directory in the repository"
+
+          platform='[a-z0-9]+/[a-z0-9]+(/v[0-9]+)?'
+          [[ "$PLATFORMS" =~ ^${platform}(,${platform})*$ ]] || fail "platforms '$PLATFORMS' is not a comma-separated platform list"
+          [[ ",$PLATFORMS," == *",linux/amd64,"* ]] || fail "platforms must include linux/amd64, the platform the scan covers"
+
+          if [ -n "$TAG" ]; then
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "tag '$TAG' is not vX.Y.Z"
+            version="${TAG#v}"
+          elif [ "$DRY_RUN" = true ]; then
+            version=0.0.0-dry-run
+          else
+            fail "no tag: call this from a release event or pass the tag input"
+          fi
+
+          # Every asset must be a distinct file whose name does not clash with a generated one.
+          sbom="${IMAGE_NAME}-${version}.spdx.json"
+          declare -A seen=([SHA256SUMS]=1 [image-digest.txt]=1 ["$sbom"]=1)
+          assets=()
+          set -f   # a release asset is a literal path, never a glob
+          for a in $ASSETS; do
+            relpath "$a" && [ -f "$a" ] || fail "release asset '$a' is not a file in the repository"
+            name="$(basename "$a")"
+            [ -z "${seen[$name]:-}" ] || fail "release asset name '$name' is used twice or clashes with a generated file"
+            seen[$name]=1
+            assets+=("$a")
+          done
+          set +f
+
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          {
+            echo "image=ghcr.io/${owner}/${IMAGE_NAME}"
+            echo "version=${version}"
+            echo "tag=${TAG}"
+            echo "sbom=${sbom}"
+            echo "assets=${assets[*]}"
+            echo "revision=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+          echo "image ghcr.io/${owner}/${IMAGE_NAME}:${version} from $(git rev-parse HEAD), dry run: ${DRY_RUN}"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build for the scan (linux/amd64, not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: tool-release-scan:${{ steps.prep.outputs.version }}
+
+      - name: Scan (a fixable HIGH or CRITICAL fails the release)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: tool-release-scan:${{ steps.prep.outputs.version }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Log in to GHCR
+        if: ${{ !inputs.dry_run }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build every platform, and push unless this is a dry run
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: ${{ !inputs.dry_run }}
+          provenance: mode=max
+          tags: ${{ steps.prep.outputs.image }}:${{ steps.prep.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.prep.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.prep.outputs.revision }}
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      # A dry run makes the SBOM of the local scan image; a release, of the pushed digest.
+      - name: SBOM (SPDX, syft)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ inputs.dry_run && format('tool-release-scan:{0}', steps.prep.outputs.version) || format('{0}@{1}', steps.prep.outputs.image, steps.push.outputs.digest) }}
+          syft-version: ${{ env.SYFT_VERSION }}
+          format: spdx-json
+          output-file: ${{ steps.prep.outputs.sbom }}
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Sign the digest and attest the SBOM (keyless)
+        if: ${{ !inputs.dry_run }}
+        env:
+          REF: ${{ steps.prep.outputs.image }}@${{ steps.push.outputs.digest }}
+          SBOM: ${{ steps.prep.outputs.sbom }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$REF"
+          cosign attest --yes --type spdxjson --predicate "$SBOM" "$REF"
+          cosign verify "$REF" \
+            --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" > /dev/null
+          cosign verify-attestation "$REF" --type spdxjson \
+            --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" > /dev/null
+          echo "signed and verified $REF"
+
+      - name: Checksums
+        id: dist
+        env:
+          IMAGE: ${{ steps.prep.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          SBOM: ${{ steps.prep.outputs.sbom }}
+          ASSETS: ${{ steps.prep.outputs.assets }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/tool-release-dist"
+          mkdir -p "$dist"
+          if [ "$DRY_RUN" = true ]; then
+            printf '%s (dry run, not pushed)\n' "$IMAGE" > "$dist/image-digest.txt"
+          else
+            [ -n "$DIGEST" ] || { echo "::error::the push returned no digest"; exit 1; }
+            printf '%s@%s\n' "$IMAGE" "$DIGEST" > "$dist/image-digest.txt"
+          fi
+          cp -- "$SBOM" "$dist/"
+          read -r -a assets <<< "$ASSETS"
+          for a in "${assets[@]}"; do cp -- "$a" "$dist/"; done
+          cd "$dist"
+          files=("$SBOM" image-digest.txt)
+          for a in "${assets[@]}"; do files+=("$(basename "$a")"); done
+          sha256sum -- "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+          echo "dir=$dist" >> "$GITHUB_OUTPUT"
+
+      - name: Attach the SBOM, checksums and assets to the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.prep.outputs.tag }}
+          DIST: ${{ steps.dist.outputs.dir }}
+        run: |
+          set -euo pipefail
+          cd "$DIST"
+          files=()
+          while read -r _ name; do files+=("$name"); done < SHA256SUMS
+          gh release upload "$TAG" "${files[@]}" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
