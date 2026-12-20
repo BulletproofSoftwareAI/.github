@@ -35,6 +35,7 @@ plugins run inside Claude Code.
 | [bulletproof-context-guard](https://github.com/BulletproofSoftwareAI/bulletproof-context-guard) | Measures where your context window goes and warns before you run out. |
 | [bulletproof-runtime-security](https://github.com/BulletproofSoftwareAI/bulletproof-runtime-security) | Runtime security and SOC2-style evidence for AI agents: identity, behavior, threats and memory integrity. |
 | [bulletproof-authz-broker](https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker) | Decides and enforces what an authenticated agent may do, with a signed record of every decision. |
+| [bulletproof-agentxdr](https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr) | Agent Extended Detection and Response, formerly AgentDR. |
 | [bulletproof-compliance](https://github.com/BulletproofSoftwareAI/bulletproof-compliance) | A central compliance system for a team developing many projects, including with AI coding agents. |
 | [bulletproof-codehardener](https://github.com/BulletproofSoftwareAI/bulletproof-codehardener) | Runs 69 security, quality and testing analyzers behind one interface that AI coding agents can call through MCP. |
 
