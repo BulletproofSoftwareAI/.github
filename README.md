@@ -1,8 +1,9 @@
 # BulletproofSoftwareAI/.github
 
 The organisation's community health files (`CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`,
-`SECURITY.md`), its profile page (`profile/README.md`) and the GitHub Actions workflows that
-every Bulletproof tool repository shares.
+`SECURITY.md`), its profile page (`profile/README.md`) and the GitHub Actions workflows and
+actions that the Bulletproof repositories share. Changes are listed by date in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## Reusable workflow: tool-release
 
@@ -170,7 +171,76 @@ To accept only images built when a release was published (not by a manual re-run
 `sha256sum -c SHA256SUMS` (or `sha256sum -c <image>.SHA256SUMS` for a multi-image release) in a
 directory holding the downloaded files.
 
-### Tests in this repository
+## Shared action: release-notes
+
+`actions/release-notes` keeps the release pages of a repository in step with its `CHANGELOG.md`.
+The notes of a version are its `## <version> — YYYY-MM-DD` section. What it does depends on the
+event that started the workflow:
+
+| Event | What happens |
+|---|---|
+| `pull_request` | Fails when the version changes and `CHANGELOG.md` has no dated, non-empty section for it. In a repository without versions, fails when `CHANGELOG.md` is not part of the change. |
+| `release` | A release published without notes gets its changelog section. Notes somebody wrote are never replaced. |
+| `schedule` | Every version tag older than 24 hours that has no release page gets one, titled with the tag and the date in the changelog (or the date of the tag). The page says on which day it was added and that it carries no image, signature or other file. |
+| `workflow_dispatch` | The same for tags of any age; `only` names a single tag and `dry-run` prints the pages without adding them. |
+
+A version without a changelog section gets the list of merged pull requests that GitHub
+generates. An older version never becomes the "latest" release. If the newest tag has no release
+and the repository builds images when a release is published, no page is made: the run fails and
+names the tag, because its release still has to be published to build the image. Pages are made
+with the workflow's own `GITHUB_TOKEN`, and GitHub starts no `release` workflow for those.
+
+```yaml
+name: release-notes
+on:
+  pull_request:
+  release:
+    types: [published]
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "handle this tag only"
+        default: ""
+      dry_run:
+        description: "print the pages, add nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<40-hex-sha>
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: BulletproofSoftwareAI/.github/actions/release-notes@<40-hex-sha> # main
+        with:
+          version-file: pyproject.toml   # leave out in a repository without versions
+  pages:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # add release pages
+    steps:
+      - uses: actions/checkout@<40-hex-sha>
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0   # the tags and their dates
+          persist-credentials: false
+      - uses: BulletproofSoftwareAI/.github/actions/release-notes@<40-hex-sha> # main
+        with:
+          only: ${{ inputs.only }}
+          dry-run: ${{ inputs.dry_run }}
+```
+
+## Tests in this repository
 
 - `ci` lints every workflow with actionlint 1.7.12 (checksum verified; it also runs shellcheck
   over the `run:` scripts), checks that every action is pinned to a commit SHA, and runs
@@ -180,7 +250,8 @@ directory holding the downloaded files.
   from the workflow and checks it with a fake cosign and a recording `sleep`: success on the
   first attempt, success after transient failures, four attempts and a clear error when every
   attempt fails, the same arguments on every attempt, and that every cosign call of the step
-  goes through it.
+  goes through it. It also runs the unit tests of the release-notes action and requires a line
+  in `CHANGELOG.md` for every change.
 - `tool-release-dry-run` calls `tool-release.yml` the way a tool repository does, with
   `dry_run: true`, on the fixture in `tests/tool-release/`, then checks the workflow's outputs.
   A second call builds the `wanted` stage of `Dockerfile.multistage` with `target` (its last

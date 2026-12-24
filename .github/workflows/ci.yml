@@ -1,7 +1,8 @@
 name: ci
 # Lints every workflow in this repository with actionlint (which also runs shellcheck over the
 # run: scripts), checks that every third-party action is pinned to a full commit SHA, and tests
-# the release-tag pattern and the cosign retry wrapper of tool-release.yml.
+# the release-tag pattern and the cosign retry wrapper of tool-release.yml, and the release-notes
+# action. This repository has no versions, so a pull request also needs a line in CHANGELOG.md.
 on:
   pull_request:
   push:
@@ -70,3 +71,19 @@ jobs:
 
       - name: Retries on the same digest, gives up clearly after four attempts
         run: bash tests/tool-release/test-retry.sh .github/workflows/tool-release.yml
+
+  release-notes:
+    name: Release notes (actions/release-notes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Unit tests
+        run: python3 tests/release-notes/test_release_notes.py
+
+      - name: This change has a line in CHANGELOG.md
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: ./actions/release-notes
