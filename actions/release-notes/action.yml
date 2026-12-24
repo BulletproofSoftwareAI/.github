@@ -1,0 +1,37 @@
+name: release-notes
+description: Release notes from CHANGELOG.md, for new releases and for old tags without a release page
+inputs:
+  version-file:
+    description: "File that holds the version; empty for a repository without versions"
+    default: ""
+  only:
+    description: "workflow_dispatch: handle this tag only"
+    default: ""
+  dry-run:
+    description: "workflow_dispatch: print the pages, add nothing"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVENT: ${{ github.event_name }}
+        TAG: ${{ github.event.release.tag_name }}
+        BASE: ${{ github.event.pull_request.base.sha }}
+        VERSION_FILE: ${{ inputs.version-file }}
+        ONLY: ${{ inputs.only }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        SCRIPT: ${{ github.action_path }}/release_notes.py
+      run: |
+        set -euo pipefail
+        case "$EVENT" in
+          pull_request) python3 -I "$SCRIPT" check --version-file "$VERSION_FILE" --base "$BASE" ;;
+          release)      python3 -I "$SCRIPT" fill --tag "$TAG" ;;
+          schedule)     python3 -I "$SCRIPT" backfill ;;
+          workflow_dispatch)
+            args=(--only "$ONLY")
+            if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+            python3 -I "$SCRIPT" backfill --min-age-hours 0 "${args[@]}" ;;
+          *) echo "::error::release-notes does not handle the event $EVENT"; exit 1 ;;
+        esac
