@@ -1,8 +1,8 @@
 # Security Policy
 
 This is the **default** security policy for repositories under the
-[bulletproofsoftware-ai](https://github.com/bulletproofsoftware-ai) account. It
-applies to any repository under the account that does not publish its own
+[BulletproofSoftwareAI](https://github.com/BulletproofSoftwareAI) organization. It
+applies to any repository under the organization that does not publish its own
 `SECURITY.md`. Repositories with their own policy take precedence.
 
 ## Reporting a Vulnerability
@@ -41,7 +41,7 @@ release on the `main` branch. Older tags are not patched.
 ## Scope
 
 **In scope:** vulnerabilities in code published in the repositories under
-this account — including dependency vulnerabilities that are reachable from
+this organization — including dependency vulnerabilities that are reachable from
 shipped code paths.
 
 **Out of scope:**

@@ -1,4 +1,4 @@
-# bulletproofsoftware-ai
+# Bulletproof Software
 
 **Open-source infrastructure for building reliable, governed, self-hostable AI-agent systems.**
 
