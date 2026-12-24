@@ -1,9 +1,9 @@
 # Contributing
 
-Thanks for your interest in contributing to a **bulletproofsoftware-ai** project.
+Thanks for your interest in contributing to a **Bulletproof Software** project.
 
 This is the default contributing guide for every repository under
-[bulletproofsoftware-ai](https://github.com/bulletproofsoftware-ai). A repository that
+[BulletproofSoftwareAI](https://github.com/BulletproofSoftwareAI). A repository that
 publishes its own `CONTRIBUTING.md` adds to or overrides this one; read it first.
 
 Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
